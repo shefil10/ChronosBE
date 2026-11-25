@@ -1,5 +1,6 @@
 import mongoose from "mongoose";
 
+// VARIANT SCHEMA
 const variantSchema = new mongoose.Schema(
   {
     sku: {
@@ -27,6 +28,7 @@ const variantSchema = new mongoose.Schema(
       },
     ],
 
+    // VARIANT IMAGES
     images: [
       {
         url: {
@@ -42,6 +44,7 @@ const variantSchema = new mongoose.Schema(
   { timestamps: true },
 );
 
+// PRODUCT SCHEMA
 const productSchema = new mongoose.Schema(
   {
     name: {
@@ -60,9 +63,27 @@ const productSchema = new mongoose.Schema(
       required: true,
     },
 
+    // MAIN PRODUCT IMAGE (FIRST IMAGE)
     image: {
       type: String,
       required: true,
+    },
+
+    // MULTIPLE PRODUCT IMAGES
+    images: [
+      {
+        url: {
+          type: String,
+          required: true,
+        },
+        publicId: {
+          type: String,
+        },
+      },
+    ],
+
+    imagePublicId: {
+      type: String,
     },
 
     brand: {
@@ -81,10 +102,6 @@ const productSchema = new mongoose.Schema(
       min: 0,
     },
 
-    imagePublicId: {
-      type: String,
-    },
-
     size: {
       type: [String],
       default: [],
@@ -95,20 +112,30 @@ const productSchema = new mongoose.Schema(
       default: [],
     },
 
-    // Product gender
+    // PRODUCT GENDER
     gender: {
       type: String,
       enum: ["His", "Her", "Unisex"],
       default: "Unisex",
     },
 
-    // Featured products
+    // PRODUCT STATUS
+    isPublished: {
+      type: Boolean,
+      default: true,
+    },
+
     isFeatured: {
       type: Boolean,
       default: false,
     },
 
-    // Best-selling products
+    isBestSeller: {
+      type: Boolean,
+      default: false,
+    },
+
+    // SALES COUNT
     salesCount: {
       type: Number,
       default: 0,

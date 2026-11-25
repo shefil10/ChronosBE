@@ -80,15 +80,10 @@ const parseBoolean = (value, defaultValue = false) => {
     return value;
   }
 
-  if (value === "true" || value === "1") {
-    return true;
-  }
+  if (value === "true" || value === "1") return true;
+  if (value === "false" || value === "0") return false;
 
-  if (value === "false" || value === "0") {
-    return false;
-  }
-
-  throw new Error("Invalid featured product value");
+  throw new Error("Invalid boolean value");
 };
 
 // ------------------------------
@@ -122,11 +117,38 @@ const parseSalesCount = (value, defaultValue = 0) => {
 };
 
 // ------------------------------
+// GET FILES FROM MULTER
+// Supports upload.any() and upload.fields()
+// ------------------------------
+const getAllFiles = (req) => {
+  if (Array.isArray(req.files)) {
+    return req.files;
+  }
+
+  if (req.files && typeof req.files === "object") {
+    return Object.values(req.files).flat();
+  }
+
+  return req.file ? [req.file] : [];
+};
+
+const getFiles = (req, fieldName) => {
+  return getAllFiles(req).filter((file) => file.fieldname === fieldName);
+};
+
+const getFile = (req, fieldName) => {
+  return getFiles(req, fieldName)[0];
+};
+
+const getVariantFiles = (req, index) => {
+  return getFiles(req, `variantImages_${index}`);
+};
+
+// ------------------------------
 // CLOUDINARY IMAGE UPLOAD
 // ------------------------------
 const uploadProductImage = async (file) => {
-  const base64Image =
-    `data:${file.mimetype};base64,` + file.buffer.toString("base64");
+  const base64Image = `data:${file.mimetype};base64,${file.buffer.toString("base64")}`;
 
   return cloudinary.uploader.upload(base64Image, {
     folder: "chronos-products",
@@ -135,25 +157,32 @@ const uploadProductImage = async (file) => {
 };
 
 // ------------------------------
-// FIND UPLOADED FILES
+// UPLOAD MULTIPLE IMAGES
 // ------------------------------
-const getFile = (req, fieldName) => {
-  return req.files?.find((file) => file.fieldname === fieldName);
-};
+const uploadMultipleImages = async (files, uploadedPublicIds) => {
+  const uploadedImages = [];
 
-const getVariantFiles = (req, index) => {
-  return (req.files || []).filter(
-    (file) => file.fieldname === `variantImages_${index}`,
-  );
+  for (const file of files) {
+    const uploaded = await uploadProductImage(file);
+
+    uploadedPublicIds.push(uploaded.public_id);
+
+    uploadedImages.push({
+      url: uploaded.secure_url,
+      publicId: uploaded.public_id,
+    });
+  }
+
+  return uploadedImages;
 };
 
 // ------------------------------
 // CLOUDINARY CLEANUP
 // ------------------------------
 const deleteCloudinaryImages = async (publicIds) => {
-  for (const publicId of publicIds) {
-    if (!publicId) continue;
+  const uniqueIds = [...new Set(publicIds.filter(Boolean))];
 
+  for (const publicId of uniqueIds) {
     try {
       await cloudinary.uploader.destroy(publicId);
     } catch (error) {
@@ -181,6 +210,8 @@ export const createProduct = async (req, res) => {
       variants,
       gender,
       isFeatured,
+      isPublished,
+      isBestSeller,
       salesCount,
     } = req.body;
 
@@ -218,29 +249,44 @@ export const createProduct = async (req, res) => {
       });
     }
 
-    const mainImage = getFile(req, "image");
+    // Prefer the multiple images field.
+    // Fall back to the old single image field for compatibility.
+    let mainImageFiles = getFiles(req, "images");
 
-    if (!mainImage) {
+    if (mainImageFiles.length === 0) {
+      const oldMainImage = getFile(req, "image");
+
+      if (oldMainImage) {
+        mainImageFiles = [oldMainImage];
+      }
+    }
+
+    if (mainImageFiles.length === 0) {
       return res.status(400).json({
         success: false,
-        message: "Please select a product image",
+        message: "Please select at least one product image",
       });
     }
 
-    // Parse product information
     const sizes = parseSizes(size);
     const parsedVariants = parseVariants(variants);
 
     const finalGender = parseGender(gender);
     const finalIsFeatured = parseBoolean(isFeatured, false);
+    const finalIsPublished = parseBoolean(isPublished, true);
+    const finalIsBestSeller = parseBoolean(isBestSeller, false);
     const finalSalesCount = parseSalesCount(salesCount, 0);
 
-    // Upload main image
-    const uploadedImage = await uploadProductImage(mainImage);
+    // UPLOAD ALL MAIN PRODUCT IMAGES
+    const uploadedImages = await uploadMultipleImages(
+      mainImageFiles,
+      uploadedPublicIds,
+    );
 
-    uploadedPublicIds.push(uploadedImage.public_id);
+    // First image becomes the main image.
+    const mainImage = uploadedImages[0];
 
-    // Upload variant images
+    // UPLOAD VARIANT IMAGES
     const finalVariants = [];
 
     for (let i = 0; i < parsedVariants.length; i++) {
@@ -248,18 +294,10 @@ export const createProduct = async (req, res) => {
 
       const variantFiles = getVariantFiles(req, i);
 
-      const variantImages = [];
-
-      for (const file of variantFiles) {
-        const uploaded = await uploadProductImage(file);
-
-        uploadedPublicIds.push(uploaded.public_id);
-
-        variantImages.push({
-          url: uploaded.secure_url,
-          publicId: uploaded.public_id,
-        });
-      }
+      const variantImages = await uploadMultipleImages(
+        variantFiles,
+        uploadedPublicIds,
+      );
 
       finalVariants.push({
         ...variant,
@@ -267,14 +305,17 @@ export const createProduct = async (req, res) => {
       });
     }
 
-    // Save product
+    // SAVE PRODUCT
     const product = await Product.create({
       name: finalName.trim(),
       description: description.trim(),
       price: Number(price),
 
-      image: uploadedImage.secure_url,
-      imagePublicId: uploadedImage.public_id,
+      image: mainImage.url,
+      imagePublicId: mainImage.publicId,
+
+      // MULTIPLE MAIN IMAGES
+      images: uploadedImages,
 
       brand: brand.trim(),
       category,
@@ -283,9 +324,10 @@ export const createProduct = async (req, res) => {
       size: sizes,
       variants: finalVariants,
 
-      // NEW FIELDS
       gender: finalGender,
       isFeatured: finalIsFeatured,
+      isPublished: finalIsPublished,
+      isBestSeller: finalIsBestSeller,
       salesCount: finalSalesCount,
     });
 
@@ -386,10 +428,12 @@ export const updateProduct = async (req, res) => {
       variants,
       gender,
       isFeatured,
+      isPublished,
+      isBestSeller,
       salesCount,
     } = req.body;
 
-    // Product name
+    // PRODUCT NAME
     if (productName !== undefined || name !== undefined) {
       const updatedName = productName ?? name;
 
@@ -403,12 +447,12 @@ export const updateProduct = async (req, res) => {
       product.name = updatedName.trim();
     }
 
-    // Description
+    // DESCRIPTION
     if (description !== undefined) {
       product.description = description.trim();
     }
 
-    // Price
+    // PRICE
     if (price !== undefined && price !== "") {
       if (!Number.isFinite(Number(price)) || Number(price) <= 0) {
         return res.status(400).json({
@@ -420,17 +464,17 @@ export const updateProduct = async (req, res) => {
       product.price = Number(price);
     }
 
-    // Brand
+    // BRAND
     if (brand !== undefined) {
       product.brand = brand.trim();
     }
 
-    // Category
+    // CATEGORY
     if (category !== undefined) {
       product.category = category;
     }
 
-    // Stock
+    // STOCK
     if (stock !== undefined && stock !== "") {
       if (!Number.isInteger(Number(stock)) || Number(stock) < 0) {
         return res.status(400).json({
@@ -442,45 +486,74 @@ export const updateProduct = async (req, res) => {
       product.stock = Number(stock);
     }
 
-    // Sizes
+    // SIZES
     if (size !== undefined) {
       product.size = parseSizes(size);
     }
 
-    // NEW: Gender
+    // GENDER
     if (gender !== undefined && gender !== "") {
       product.gender = parseGender(gender);
     }
 
-    // NEW: Featured status
+    // PRODUCT STATUS
     if (isFeatured !== undefined) {
       product.isFeatured = parseBoolean(isFeatured);
     }
 
-    // NEW: Sales count
+    if (isPublished !== undefined) {
+      product.isPublished = parseBoolean(isPublished);
+    }
+
+    if (isBestSeller !== undefined) {
+      product.isBestSeller = parseBoolean(isBestSeller);
+    }
+
+    // SALES COUNT
     if (salesCount !== undefined && salesCount !== "") {
       product.salesCount = parseSalesCount(salesCount);
     }
 
     const oldPublicIds = [];
 
-    // Replace main image
-    const mainImage = getFile(req, "image");
+    // REPLACE MAIN PRODUCT IMAGES
+    let newMainImageFiles = getFiles(req, "images");
 
-    if (mainImage) {
-      const uploaded = await uploadProductImage(mainImage);
+    // Support old single-image edit forms too.
+    if (newMainImageFiles.length === 0) {
+      const oldMainImage = getFile(req, "image");
 
-      uploadedPublicIds.push(uploaded.public_id);
+      if (oldMainImage) {
+        newMainImageFiles = [oldMainImage];
+      }
+    }
 
+    if (newMainImageFiles.length > 0) {
+      const uploadedImages = await uploadMultipleImages(
+        newMainImageFiles,
+        uploadedPublicIds,
+      );
+
+      // Collect old gallery image IDs.
+      product.images.forEach((img) => {
+        if (img.publicId) {
+          oldPublicIds.push(img.publicId);
+        }
+      });
+
+      // Include old legacy image ID if it isn't already in the gallery.
       if (product.imagePublicId) {
         oldPublicIds.push(product.imagePublicId);
       }
 
-      product.image = uploaded.secure_url;
-      product.imagePublicId = uploaded.public_id;
+      product.images = uploadedImages;
+
+      // Keep legacy main image fields synchronized.
+      product.image = uploadedImages[0].url;
+      product.imagePublicId = uploadedImages[0].publicId;
     }
 
-    // Update variants
+    // UPDATE VARIANTS
     if (variants !== undefined) {
       const parsedVariants = parseVariants(variants);
 
@@ -503,20 +576,14 @@ export const updateProduct = async (req, res) => {
             }))
           : [];
 
-        // Replace old variant images if new images are uploaded
+        // Replace variant images when new images are uploaded.
         if (variantFiles.length > 0) {
-          variantImages = [];
+          const uploadedVariantImages = await uploadMultipleImages(
+            variantFiles,
+            uploadedPublicIds,
+          );
 
-          for (const file of variantFiles) {
-            const uploaded = await uploadProductImage(file);
-
-            uploadedPublicIds.push(uploaded.public_id);
-
-            variantImages.push({
-              url: uploaded.secure_url,
-              publicId: uploaded.public_id,
-            });
-          }
+          variantImages = uploadedVariantImages;
 
           existingVariant?.images.forEach((img) => {
             if (img.publicId) {
@@ -531,7 +598,7 @@ export const updateProduct = async (req, res) => {
         });
       }
 
-      // Remove images belonging to deleted variants
+      // CLEAN UP REMOVED VARIANTS
       oldVariants.forEach((old) => {
         const stillExists = finalVariants.some(
           (variant) => variant.sku === old.sku,
@@ -551,7 +618,7 @@ export const updateProduct = async (req, res) => {
 
     await product.save();
 
-    // Delete old images only after successful save
+    // Delete old images only after successful database save.
     await deleteCloudinaryImages(oldPublicIds);
 
     return res.status(200).json({
@@ -587,10 +654,19 @@ export const deleteProduct = async (req, res) => {
 
     const publicIds = [];
 
+    // MAIN IMAGE
     if (product.imagePublicId) {
       publicIds.push(product.imagePublicId);
     }
 
+    // MAIN GALLERY IMAGES
+    product.images.forEach((img) => {
+      if (img.publicId) {
+        publicIds.push(img.publicId);
+      }
+    });
+
+    // VARIANT IMAGES
     product.variants.forEach((variant) => {
       variant.images.forEach((img) => {
         if (img.publicId) {
