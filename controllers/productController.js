@@ -1,9 +1,31 @@
 import Product from "../models/productModel.js";
 import cloudinary from "../config/cloudinary.js";
 
-// ------------------------------
+// ==============================
+// PRICE VALIDATION
+// ==============================
+const parsePrice = (value) => {
+  if (value === undefined || value === null || String(value).trim() === "") {
+    throw new Error("Product price is required");
+  }
+
+  const price = Number(String(value).trim());
+
+  if (!Number.isFinite(price) || price <= 0) {
+    throw new Error("Please enter a valid product price");
+  }
+
+  // Preserve the entered decimal value, up to 2 decimal places.
+  if (!/^\d+(\.\d{1,2})?$/.test(String(value).trim())) {
+    throw new Error("Price can have a maximum of 2 decimal places");
+  }
+
+  return price;
+};
+
+// ==============================
 // PARSE SIZES
-// ------------------------------
+// ==============================
 const parseSizes = (size) => {
   if (!size) return [];
 
@@ -28,9 +50,9 @@ const parseSizes = (size) => {
   ];
 };
 
-// ------------------------------
+// ==============================
 // PARSE VARIANTS
-// ------------------------------
+// ==============================
 const parseVariants = (variants) => {
   if (!variants) return [];
 
@@ -52,7 +74,9 @@ const parseVariants = (variants) => {
     }
 
     const options = (variant.options || []).map((option) => ({
-      name: String(option.name || "").trim(),
+      name: String(option.name || "")
+        .trim()
+        .toLowerCase(),
       value: String(option.value || "").trim(),
     }));
 
@@ -68,27 +92,24 @@ const parseVariants = (variants) => {
   });
 };
 
-// ------------------------------
+// ==============================
 // PARSE BOOLEAN
-// ------------------------------
+// ==============================
 const parseBoolean = (value, defaultValue = false) => {
   if (value === undefined || value === null || value === "") {
     return defaultValue;
   }
 
-  if (typeof value === "boolean") {
-    return value;
-  }
-
+  if (typeof value === "boolean") return value;
   if (value === "true" || value === "1") return true;
   if (value === "false" || value === "0") return false;
 
   throw new Error("Invalid boolean value");
 };
 
-// ------------------------------
+// ==============================
 // PARSE GENDER
-// ------------------------------
+// ==============================
 const parseGender = (gender) => {
   const value = gender || "Unisex";
 
@@ -99,13 +120,11 @@ const parseGender = (gender) => {
   return value;
 };
 
-// ------------------------------
+// ==============================
 // PARSE SALES COUNT
-// ------------------------------
+// ==============================
 const parseSalesCount = (value, defaultValue = 0) => {
-  if (value === undefined || value === "") {
-    return defaultValue;
-  }
+  if (value === undefined || value === "") return defaultValue;
 
   const count = Number(value);
 
@@ -116,14 +135,11 @@ const parseSalesCount = (value, defaultValue = 0) => {
   return count;
 };
 
-// ------------------------------
-// GET FILES FROM MULTER
-// Supports upload.any() and upload.fields()
-// ------------------------------
+// ==============================
+// GET MULTER FILES
+// ==============================
 const getAllFiles = (req) => {
-  if (Array.isArray(req.files)) {
-    return req.files;
-  }
+  if (Array.isArray(req.files)) return req.files;
 
   if (req.files && typeof req.files === "object") {
     return Object.values(req.files).flat();
@@ -132,22 +148,21 @@ const getAllFiles = (req) => {
   return req.file ? [req.file] : [];
 };
 
-const getFiles = (req, fieldName) => {
-  return getAllFiles(req).filter((file) => file.fieldname === fieldName);
-};
+const getFiles = (req, fieldName) =>
+  getAllFiles(req).filter((file) => file.fieldname === fieldName);
 
-const getFile = (req, fieldName) => {
-  return getFiles(req, fieldName)[0];
-};
+const getFile = (req, fieldName) => getFiles(req, fieldName)[0];
 
-const getVariantFiles = (req, index) => {
-  return getFiles(req, `variantImages_${index}`);
-};
+const getVariantFiles = (req, index) => getFiles(req, `variantImages_${index}`);
 
-// ------------------------------
-// CLOUDINARY IMAGE UPLOAD
-// ------------------------------
+// ==============================
+// CLOUDINARY UPLOAD
+// ==============================
 const uploadProductImage = async (file) => {
+  if (!file.buffer) {
+    throw new Error("Image buffer missing. Check Multer memoryStorage.");
+  }
+
   const base64Image = `data:${file.mimetype};base64,${file.buffer.toString("base64")}`;
 
   return cloudinary.uploader.upload(base64Image, {
@@ -156,9 +171,6 @@ const uploadProductImage = async (file) => {
   });
 };
 
-// ------------------------------
-// UPLOAD MULTIPLE IMAGES
-// ------------------------------
 const uploadMultipleImages = async (files, uploadedPublicIds) => {
   const uploadedImages = [];
 
@@ -176,9 +188,9 @@ const uploadMultipleImages = async (files, uploadedPublicIds) => {
   return uploadedImages;
 };
 
-// ------------------------------
+// ==============================
 // CLOUDINARY CLEANUP
-// ------------------------------
+// ==============================
 const deleteCloudinaryImages = async (publicIds) => {
   const uniqueIds = [...new Set(publicIds.filter(Boolean))];
 
@@ -220,8 +232,6 @@ export const createProduct = async (req, res) => {
     if (
       !finalName?.trim() ||
       !description?.trim() ||
-      price === undefined ||
-      price === "" ||
       !brand?.trim() ||
       !category
     ) {
@@ -231,41 +241,26 @@ export const createProduct = async (req, res) => {
       });
     }
 
-    if (!Number.isFinite(Number(price)) || Number(price) <= 0) {
-      return res.status(400).json({
-        success: false,
-        message: "Please enter a valid price",
-      });
-    }
+    // EXACT PRICE RECEIVED FROM FRONTEND
+    const parsedPrice = parsePrice(price);
 
     if (
       stock !== undefined &&
       stock !== "" &&
       (!Number.isInteger(Number(stock)) || Number(stock) < 0)
     ) {
-      return res.status(400).json({
-        success: false,
-        message: "Please enter valid stock",
-      });
+      throw new Error("Please enter valid stock");
     }
 
-    // Prefer the multiple images field.
-    // Fall back to the old single image field for compatibility.
     let mainImageFiles = getFiles(req, "images");
 
     if (mainImageFiles.length === 0) {
       const oldMainImage = getFile(req, "image");
-
-      if (oldMainImage) {
-        mainImageFiles = [oldMainImage];
-      }
+      if (oldMainImage) mainImageFiles = [oldMainImage];
     }
 
     if (mainImageFiles.length === 0) {
-      return res.status(400).json({
-        success: false,
-        message: "Please select at least one product image",
-      });
+      throw new Error("Please select at least one product image");
     }
 
     const sizes = parseSizes(size);
@@ -277,21 +272,17 @@ export const createProduct = async (req, res) => {
     const finalIsBestSeller = parseBoolean(isBestSeller, false);
     const finalSalesCount = parseSalesCount(salesCount, 0);
 
-    // UPLOAD ALL MAIN PRODUCT IMAGES
     const uploadedImages = await uploadMultipleImages(
       mainImageFiles,
       uploadedPublicIds,
     );
 
-    // First image becomes the main image.
     const mainImage = uploadedImages[0];
 
-    // UPLOAD VARIANT IMAGES
     const finalVariants = [];
 
     for (let i = 0; i < parsedVariants.length; i++) {
       const variant = parsedVariants[i];
-
       const variantFiles = getVariantFiles(req, i);
 
       const variantImages = await uploadMultipleImages(
@@ -305,16 +296,15 @@ export const createProduct = async (req, res) => {
       });
     }
 
-    // SAVE PRODUCT
     const product = await Product.create({
       name: finalName.trim(),
       description: description.trim(),
-      price: Number(price),
+
+      // No additional amount is added here.
+      price: parsedPrice,
 
       image: mainImage.url,
       imagePublicId: mainImage.publicId,
-
-      // MULTIPLE MAIN IMAGES
       images: uploadedImages,
 
       brand: brand.trim(),
@@ -353,9 +343,7 @@ export const createProduct = async (req, res) => {
 // ==============================
 export const getAllProducts = async (req, res) => {
   try {
-    const products = await Product.find().sort({
-      createdAt: -1,
-    });
+    const products = await Product.find().sort({ createdAt: -1 });
 
     return res.status(200).json({
       success: true,
@@ -433,70 +421,42 @@ export const updateProduct = async (req, res) => {
       salesCount,
     } = req.body;
 
-    // PRODUCT NAME
     if (productName !== undefined || name !== undefined) {
       const updatedName = productName ?? name;
 
       if (!updatedName?.trim()) {
-        return res.status(400).json({
-          success: false,
-          message: "Product name cannot be empty",
-        });
+        throw new Error("Product name cannot be empty");
       }
 
       product.name = updatedName.trim();
     }
 
-    // DESCRIPTION
     if (description !== undefined) {
       product.description = description.trim();
     }
 
-    // PRICE
+    // PRICE UPDATE
     if (price !== undefined && price !== "") {
-      if (!Number.isFinite(Number(price)) || Number(price) <= 0) {
-        return res.status(400).json({
-          success: false,
-          message: "Please enter a valid price",
-        });
-      }
-
-      product.price = Number(price);
+      product.price = parsePrice(price);
     }
 
-    // BRAND
-    if (brand !== undefined) {
-      product.brand = brand.trim();
-    }
+    if (brand !== undefined) product.brand = brand.trim();
+    if (category !== undefined) product.category = category;
 
-    // CATEGORY
-    if (category !== undefined) {
-      product.category = category;
-    }
-
-    // STOCK
     if (stock !== undefined && stock !== "") {
       if (!Number.isInteger(Number(stock)) || Number(stock) < 0) {
-        return res.status(400).json({
-          success: false,
-          message: "Please enter valid stock",
-        });
+        throw new Error("Please enter valid stock");
       }
 
       product.stock = Number(stock);
     }
 
-    // SIZES
-    if (size !== undefined) {
-      product.size = parseSizes(size);
-    }
+    if (size !== undefined) product.size = parseSizes(size);
 
-    // GENDER
     if (gender !== undefined && gender !== "") {
       product.gender = parseGender(gender);
     }
 
-    // PRODUCT STATUS
     if (isFeatured !== undefined) {
       product.isFeatured = parseBoolean(isFeatured);
     }
@@ -509,23 +469,18 @@ export const updateProduct = async (req, res) => {
       product.isBestSeller = parseBoolean(isBestSeller);
     }
 
-    // SALES COUNT
     if (salesCount !== undefined && salesCount !== "") {
       product.salesCount = parseSalesCount(salesCount);
     }
 
     const oldPublicIds = [];
 
-    // REPLACE MAIN PRODUCT IMAGES
+    // MAIN IMAGES
     let newMainImageFiles = getFiles(req, "images");
 
-    // Support old single-image edit forms too.
     if (newMainImageFiles.length === 0) {
       const oldMainImage = getFile(req, "image");
-
-      if (oldMainImage) {
-        newMainImageFiles = [oldMainImage];
-      }
+      if (oldMainImage) newMainImageFiles = [oldMainImage];
     }
 
     if (newMainImageFiles.length > 0) {
@@ -534,29 +489,22 @@ export const updateProduct = async (req, res) => {
         uploadedPublicIds,
       );
 
-      // Collect old gallery image IDs.
       product.images.forEach((img) => {
-        if (img.publicId) {
-          oldPublicIds.push(img.publicId);
-        }
+        if (img.publicId) oldPublicIds.push(img.publicId);
       });
 
-      // Include old legacy image ID if it isn't already in the gallery.
       if (product.imagePublicId) {
         oldPublicIds.push(product.imagePublicId);
       }
 
       product.images = uploadedImages;
-
-      // Keep legacy main image fields synchronized.
       product.image = uploadedImages[0].url;
       product.imagePublicId = uploadedImages[0].publicId;
     }
 
-    // UPDATE VARIANTS
+    // VARIANTS
     if (variants !== undefined) {
       const parsedVariants = parseVariants(variants);
-
       const oldVariants = product.variants;
       const finalVariants = [];
 
@@ -576,7 +524,6 @@ export const updateProduct = async (req, res) => {
             }))
           : [];
 
-        // Replace variant images when new images are uploaded.
         if (variantFiles.length > 0) {
           const uploadedVariantImages = await uploadMultipleImages(
             variantFiles,
@@ -586,9 +533,7 @@ export const updateProduct = async (req, res) => {
           variantImages = uploadedVariantImages;
 
           existingVariant?.images.forEach((img) => {
-            if (img.publicId) {
-              oldPublicIds.push(img.publicId);
-            }
+            if (img.publicId) oldPublicIds.push(img.publicId);
           });
         }
 
@@ -598,7 +543,6 @@ export const updateProduct = async (req, res) => {
         });
       }
 
-      // CLEAN UP REMOVED VARIANTS
       oldVariants.forEach((old) => {
         const stillExists = finalVariants.some(
           (variant) => variant.sku === old.sku,
@@ -606,9 +550,7 @@ export const updateProduct = async (req, res) => {
 
         if (!stillExists) {
           old.images.forEach((img) => {
-            if (img.publicId) {
-              oldPublicIds.push(img.publicId);
-            }
+            if (img.publicId) oldPublicIds.push(img.publicId);
           });
         }
       });
@@ -618,7 +560,6 @@ export const updateProduct = async (req, res) => {
 
     await product.save();
 
-    // Delete old images only after successful database save.
     await deleteCloudinaryImages(oldPublicIds);
 
     return res.status(200).json({
@@ -654,24 +595,17 @@ export const deleteProduct = async (req, res) => {
 
     const publicIds = [];
 
-    // MAIN IMAGE
     if (product.imagePublicId) {
       publicIds.push(product.imagePublicId);
     }
 
-    // MAIN GALLERY IMAGES
     product.images.forEach((img) => {
-      if (img.publicId) {
-        publicIds.push(img.publicId);
-      }
+      if (img.publicId) publicIds.push(img.publicId);
     });
 
-    // VARIANT IMAGES
     product.variants.forEach((variant) => {
       variant.images.forEach((img) => {
-        if (img.publicId) {
-          publicIds.push(img.publicId);
-        }
+        if (img.publicId) publicIds.push(img.publicId);
       });
     });
 

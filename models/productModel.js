@@ -1,6 +1,8 @@
 import mongoose from "mongoose";
 
+// ==============================
 // VARIANT SCHEMA
+// ==============================
 const variantSchema = new mongoose.Schema(
   {
     sku: {
@@ -41,32 +43,39 @@ const variantSchema = new mongoose.Schema(
       },
     ],
   },
-  { timestamps: true },
+  {
+    timestamps: true,
+  },
 );
 
+// ==============================
 // PRODUCT SCHEMA
+// ==============================
 const productSchema = new mongoose.Schema(
   {
     name: {
       type: String,
-      required: true,
+      required: [true, "Product name is required"],
       trim: true,
     },
 
     description: {
       type: String,
-      required: true,
+      required: [true, "Product description is required"],
+      trim: true,
     },
 
+    // PRODUCT PRICE
     price: {
       type: Number,
-      required: true,
+      required: [true, "Product price is required"],
+      min: [0.01, "Price must be greater than zero"],
     },
 
-    // MAIN PRODUCT IMAGE (FIRST IMAGE)
+    // MAIN PRODUCT IMAGE
     image: {
       type: String,
-      required: true,
+      required: [true, "Product image is required"],
     },
 
     // MULTIPLE PRODUCT IMAGES
@@ -88,12 +97,14 @@ const productSchema = new mongoose.Schema(
 
     brand: {
       type: String,
-      required: true,
+      required: [true, "Brand is required"],
+      trim: true,
     },
 
     category: {
       type: String,
-      required: true,
+      required: [true, "Category is required"],
+      trim: true,
     },
 
     stock: {
@@ -142,9 +153,14 @@ const productSchema = new mongoose.Schema(
       min: 0,
     },
   },
-  { timestamps: true },
+  {
+    timestamps: true,
+  },
 );
 
+// ==============================
+// CREATE MODEL
+// ==============================
 const Product = mongoose.model("Product", productSchema);
 
 export default Product;
