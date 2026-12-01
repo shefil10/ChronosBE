@@ -9,6 +9,7 @@ import productRouter from "./routers/productRouter.js";
 import orderRouter from "./routers/orderRouter.js";
 import categoryRouter from "./routers/categoryRouter.js";
 import brandRouter from "./routers/brandRoutes.js";
+import paymentRoutes from "./routes/paymentRoutes.js";
 dotenv.config();
 
 const app = express();
@@ -43,6 +44,7 @@ app.use("/api/v1/products", productRouter);
 app.use("/api/v1/orders", orderRouter);
 app.use("/api/v1/categories", categoryRouter);
 app.use("/api/v1/brands", brandRouter);
+app.use("/api/v1/payments", paymentRoutes);
 
 app.get("/", (req, res) => {
   res.send("Welcome to CHRONOS Backend");
