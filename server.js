@@ -12,8 +12,11 @@ import categoryRouter from "./routers/categoryRouter.js";
 import brandRouter from "./routers/brandRoutes.js";
 import paymentRoutes from "./routers/paymentRoutes.js";
 
+import { stripeWebhook } from "./controllers/paymentController.js";
+
 const app = express();
 
+// CORS configuration
 app.use(
   cors({
     origin: [
@@ -28,17 +31,17 @@ app.use(
   }),
 );
 
-// IMPORTANT: Webhook must come BEFORE express.json()
+// Stripe webhook - MUST be before express.json()
 app.post(
   "/api/v1/payments/webhook",
   express.raw({ type: "application/json" }),
   stripeWebhook,
 );
 
-// Normal JSON middleware
+// JSON middleware
 app.use(express.json());
 
-// Existing routes
+// API routes
 app.use("/api/v1/auth", authRouter);
 app.use("/api/v1/users", userRouter);
 app.use("/api/v1/products", productRouter);
@@ -47,10 +50,12 @@ app.use("/api/v1/categories", categoryRouter);
 app.use("/api/v1/brands", brandRouter);
 app.use("/api/v1/payments", paymentRoutes);
 
+// Home route
 app.get("/", (req, res) => {
   res.send("Welcome to CHRONOS Backend");
 });
 
+// Server
 const PORT = process.env.PORT || 5000;
 
 const startServer = async () => {
@@ -62,6 +67,7 @@ const startServer = async () => {
     });
   } catch (error) {
     console.error("Backend startup failed:", error);
+    process.exit(1);
   }
 };
 
