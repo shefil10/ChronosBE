@@ -1,6 +1,7 @@
+import "dotenv/config";
+
 import express from "express";
 import cors from "cors";
-import dotenv from "dotenv";
 import connectDB from "./config/connectDB.js";
 
 import authRouter from "./routers/authRouter.js";
@@ -9,17 +10,11 @@ import productRouter from "./routers/productRouter.js";
 import orderRouter from "./routers/orderRouter.js";
 import categoryRouter from "./routers/categoryRouter.js";
 import brandRouter from "./routers/brandRoutes.js";
-import paymentRoutes from "./routes/paymentRoutes.js";
-dotenv.config();
+import paymentRoutes from "./routers/paymentRoutes.js";
+
+import { stripeWebhook } from "./controllers/paymentController.js";
 
 const app = express();
-
-const allowedOrigins = [
-  "http://localhost:5173",
-  "http://127.0.0.1:5173",
-  "http://localhost:5174",
-  "http://127.0.0.1:5174",
-];
 
 app.use(
   cors({
@@ -35,9 +30,17 @@ app.use(
   }),
 );
 
+// IMPORTANT: Webhook must come BEFORE express.json()
+app.post(
+  "/api/v1/payments/webhook",
+  express.raw({ type: "application/json" }),
+  stripeWebhook,
+);
+
+// Normal JSON middleware
 app.use(express.json());
 
-// Auth routes
+// Existing routes
 app.use("/api/v1/auth", authRouter);
 app.use("/api/v1/users", userRouter);
 app.use("/api/v1/products", productRouter);
