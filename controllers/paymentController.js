@@ -7,11 +7,16 @@ import Order from "../models/orderModel.js";
 // CREATE STRIPE CHECKOUT SESSION
 // ========================================
 export const createCheckoutSession = async (req, res) => {
-  let order;
+  let order = null;
 
   try {
     const { products: items, shippingAddress } = req.body;
 
+    console.log("========== STRIPE CHECKOUT ==========");
+    console.log("User:", req.user?._id);
+    console.log("Products:", items);
+
+    // Validate cart
     if (!Array.isArray(items) || items.length === 0) {
       return res.status(400).json({
         success: false,
@@ -19,20 +24,22 @@ export const createCheckoutSession = async (req, res) => {
       });
     }
 
-    if (!shippingAddress || !shippingAddress.trim()) {
+    if (items.length > 50) {
+      return res.status(400).json({
+        success: false,
+        message: "Too many products in your cart",
+      });
+    }
+
+    // Validate shipping address
+    if (typeof shippingAddress !== "string" || !shippingAddress.trim()) {
       return res.status(400).json({
         success: false,
         message: "Shipping address is required",
       });
     }
 
-    if (items.length > 50) {
-      return res.status(400).json({
-        success: false,
-        message: "Too many different products in your cart",
-      });
-    }
-
+    // Validate product IDs
     const productIds = items.map((item) => item.product);
 
     if (productIds.some((id) => !mongoose.isValidObjectId(id))) {
@@ -42,12 +49,15 @@ export const createCheckoutSession = async (req, res) => {
       });
     }
 
+    // Fetch products from MongoDB
     const productsFromDB = await Product.find({
       _id: { $in: productIds },
       isPublished: true,
     });
 
-    if (productsFromDB.length !== new Set(productIds).size) {
+    const uniqueProductIds = new Set(productIds.map(String));
+
+    if (productsFromDB.length !== uniqueProductIds.size) {
       return res.status(400).json({
         success: false,
         message: "One or more products are unavailable",
@@ -60,10 +70,15 @@ export const createCheckoutSession = async (req, res) => {
 
     let totalAmount = 0;
 
+    // Validate each cart item
     for (const item of items) {
       const product = productsFromDB.find(
         (p) => p._id.toString() === String(item.product),
       );
+
+      if (!product) {
+        throw new Error("Product not found");
+      }
 
       const quantity = Number(item.quantity);
 
@@ -76,12 +91,16 @@ export const createCheckoutSession = async (req, res) => {
 
       let selectedVariant = null;
 
-      if (product.variants.length > 0) {
+      const variants = product.variants || [];
+      const availableSizes = product.size || [];
+
+      // Variant validation
+      if (variants.length > 0) {
         if (!variantSku) {
           throw new Error(`Please select a variant for ${product.name}`);
         }
 
-        selectedVariant = product.variants.find(
+        selectedVariant = variants.find(
           (variant) => variant.sku === variantSku,
         );
 
@@ -93,7 +112,7 @@ export const createCheckoutSession = async (req, res) => {
           throw new Error(`Not enough stock for ${product.name}`);
         }
 
-        const variantSize = selectedVariant.options.find(
+        const variantSize = selectedVariant.options?.find(
           (option) => option.name?.toLowerCase() === "size",
         )?.value;
 
@@ -101,17 +120,20 @@ export const createCheckoutSession = async (req, res) => {
           throw new Error(`Selected size does not match ${product.name}`);
         }
       } else {
+        // Normal product validation
         if (product.stock < quantity) {
           throw new Error(`Not enough stock for ${product.name}`);
         }
 
-        if (product.size.length > 0) {
-          if (!size || !product.size.includes(size)) {
-            throw new Error(`Invalid size for ${product.name}`);
-          }
+        if (
+          availableSizes.length > 0 &&
+          (!size || !availableSizes.includes(size))
+        ) {
+          throw new Error(`Invalid size for ${product.name}`);
         }
       }
 
+      // Track required stock
       const stockKey = selectedVariant
         ? `${product._id}_${variantSku}`
         : `${product._id}_default`;
@@ -128,8 +150,16 @@ export const createCheckoutSession = async (req, res) => {
         });
       }
 
-      totalAmount += product.price * quantity;
+      // Calculate price from database
+      const itemTotal = Number(product.price) * quantity;
 
+      if (!Number.isFinite(itemTotal) || itemTotal <= 0) {
+        throw new Error(`Invalid price for ${product.name}`);
+      }
+
+      totalAmount += itemTotal;
+
+      // Save order item
       orderProducts.push({
         product: product._id,
         quantity,
@@ -137,6 +167,7 @@ export const createCheckoutSession = async (req, res) => {
         variantSku,
       });
 
+      // Stripe line item
       lineItems.push({
         price_data: {
           currency: "aed",
@@ -150,17 +181,21 @@ export const createCheckoutSession = async (req, res) => {
                 .filter(Boolean)
                 .join(" | ") || undefined,
           },
-          unit_amount: Math.round(product.price * 100),
+          unit_amount: Math.round(Number(product.price) * 100),
         },
         quantity,
       });
     }
 
-    // Check combined quantities for duplicate cart entries
+    // Check combined stock
     for (const requirement of stockRequirements.values()) {
       const product = productsFromDB.find(
         (p) => p._id.toString() === requirement.productId.toString(),
       );
+
+      if (!product) {
+        throw new Error("Product not found during stock validation");
+      }
 
       if (requirement.variantSku) {
         const variant = product.variants.find(
@@ -175,23 +210,31 @@ export const createCheckoutSession = async (req, res) => {
       }
     }
 
+    totalAmount = Number(totalAmount.toFixed(2));
+
     // Create pending order
     order = await Order.create({
       user: req.user._id,
       products: orderProducts,
-      totalAmount: Number(totalAmount.toFixed(2)),
-      shippingAddress,
+      totalAmount,
+      shippingAddress: shippingAddress.trim(),
       paymentMethod: "Stripe",
       paymentStatus: "Pending",
       status: "Pending",
     });
 
+    // ========================================
+    // CREATE STRIPE CHECKOUT SESSION
+    // ========================================
+
     const frontendURL = process.env.FRONTEND_URL || "http://localhost:5173";
 
-    // Create Stripe session
     const session = await stripe.checkout.sessions.create({
-      payment_method_types: ["card"],
       mode: "payment",
+
+      // Do not specify payment_method_types here.
+      // Stripe uses your Dashboard payment method settings.
+
       line_items: lineItems,
 
       client_reference_id: order._id.toString(),
@@ -214,23 +257,41 @@ export const createCheckoutSession = async (req, res) => {
       expires_at: Math.floor(Date.now() / 1000) + 30 * 60,
     });
 
+    // Save Stripe session ID
     order.stripeSessionId = session.id;
     await order.save();
 
+    console.log("Stripe session created:", session.id);
+    console.log("Order created:", order._id);
+
     return res.status(200).json({
       success: true,
+      message: "Stripe checkout session created",
       url: session.url,
       sessionId: session.id,
     });
   } catch (error) {
-    // Remove the pending order if session creation failed
+    console.error("STRIPE ERROR MESSAGE:", error.message);
+
+    console.error("STRIPE ERROR TYPE:", error.type || error.name);
+
+    console.error("STRIPE ERROR CODE:", error.code);
+
+    // Delete pending order if session creation failed
     if (order?._id) {
-      await Order.findByIdAndDelete(order._id).catch(console.error);
+      await Order.findByIdAndDelete(order._id).catch((deleteError) => {
+        console.error("Pending order cleanup failed:", deleteError.message);
+      });
     }
 
-    console.error("Stripe Checkout Error:", error);
+    const statusCode =
+      error instanceof mongoose.Error.ValidationError
+        ? 400
+        : error.type?.startsWith("Stripe")
+          ? 502
+          : 400;
 
-    return res.status(400).json({
+    return res.status(statusCode).json({
       success: false,
       message: error.message || "Payment session creation failed",
     });
@@ -245,6 +306,7 @@ export const stripeWebhook = async (req, res) => {
 
   let event;
 
+  // Verify webhook signature
   try {
     event = stripe.webhooks.constructEvent(
       req.body,
@@ -258,136 +320,220 @@ export const stripeWebhook = async (req, res) => {
   }
 
   try {
+    // ========================================
+    // PAYMENT COMPLETED
+    // ========================================
     if (event.type === "checkout.session.completed") {
       const session = event.data.object;
 
-      if (session.payment_status === "paid") {
-        const orderId = session.metadata?.orderId;
+      if (session.payment_status !== "paid") {
+        return res.status(200).json({
+          received: true,
+        });
+      }
 
-        const order = await Order.findById(orderId);
+      const orderId = session.metadata?.orderId;
 
-        if (!order) {
-          console.error("Order not found for Stripe session:", session.id);
-          return res.status(200).json({ received: true });
+      if (!mongoose.isValidObjectId(orderId)) {
+        console.error("Invalid order ID in Stripe metadata");
+
+        return res.status(200).json({
+          received: true,
+        });
+      }
+
+      const order = await Order.findById(orderId);
+
+      if (!order) {
+        console.error("Order not found:", session.id);
+
+        return res.status(200).json({
+          received: true,
+        });
+      }
+
+      // Verify session belongs to this order
+      if (order.stripeSessionId !== session.id) {
+        console.error("Stripe session does not match order");
+
+        return res.status(200).json({
+          received: true,
+        });
+      }
+
+      // Prevent duplicate processing
+      if (order.paymentStatus === "Paid") {
+        return res.status(200).json({
+          received: true,
+        });
+      }
+
+      // Verify amount and currency
+      const expectedAmount = Math.round(order.totalAmount * 100);
+
+      if (
+        session.currency !== "aed" ||
+        session.amount_total !== expectedAmount
+      ) {
+        console.error("Stripe amount or currency mismatch", {
+          expectedAmount,
+          actualAmount: session.amount_total,
+          currency: session.currency,
+        });
+
+        if (session.payment_intent) {
+          await stripe.refunds.create({
+            payment_intent: session.payment_intent,
+          });
         }
 
-        // Idempotency: never process the same paid order twice
-        if (order.paymentStatus !== "Paid") {
-          // Decrease inventory safely
-          const requirements = new Map();
+        order.paymentStatus = "Failed";
+        await order.save();
 
-          for (const item of order.products) {
-            const key = item.variantSku
-              ? `${item.product}_${item.variantSku}`
-              : `${item.product}_default`;
+        return res.status(200).json({
+          received: true,
+        });
+      }
 
-            const existing = requirements.get(key);
+      // Collect stock requirements
+      const requirements = new Map();
 
-            if (existing) {
-              existing.quantity += item.quantity;
-            } else {
-              requirements.set(key, {
-                productId: item.product,
-                variantSku: item.variantSku,
-                quantity: item.quantity,
-              });
-            }
-          }
+      for (const item of order.products) {
+        const key = item.variantSku
+          ? `${item.product}_${item.variantSku}`
+          : `${item.product}_default`;
 
-          const completedUpdates = [];
+        const existing = requirements.get(key);
 
-          try {
-            for (const requirement of requirements.values()) {
-              let updatedProduct;
-
-              if (requirement.variantSku) {
-                updatedProduct = await Product.findOneAndUpdate(
-                  {
-                    _id: requirement.productId,
-                    variants: {
-                      $elemMatch: {
-                        sku: requirement.variantSku,
-                        stock: { $gte: requirement.quantity },
-                      },
-                    },
-                  },
-                  {
-                    $inc: {
-                      "variants.$.stock": -requirement.quantity,
-                    },
-                  },
-                  { new: true },
-                );
-              } else {
-                updatedProduct = await Product.findOneAndUpdate(
-                  {
-                    _id: requirement.productId,
-                    stock: { $gte: requirement.quantity },
-                  },
-                  {
-                    $inc: {
-                      stock: -requirement.quantity,
-                    },
-                  },
-                  { new: true },
-                );
-              }
-
-              if (!updatedProduct) {
-                throw new Error(
-                  `Insufficient stock for product ${requirement.productId}`,
-                );
-              }
-
-              completedUpdates.push(requirement);
-            }
-          } catch (stockError) {
-            // Roll back earlier inventory changes if a later update fails
-            for (const requirement of completedUpdates.reverse()) {
-              if (requirement.variantSku) {
-                await Product.updateOne(
-                  {
-                    _id: requirement.productId,
-                    "variants.sku": requirement.variantSku,
-                  },
-                  {
-                    $inc: {
-                      "variants.$.stock": requirement.quantity,
-                    },
-                  },
-                );
-              } else {
-                await Product.updateOne(
-                  { _id: requirement.productId },
-                  { $inc: { stock: requirement.quantity } },
-                );
-              }
-            }
-
-            // Payment was received but stock cannot be fulfilled.
-            // Refund the customer rather than leaving an unpaid-looking order.
-            if (session.payment_intent) {
-              await stripe.refunds.create({
-                payment_intent: session.payment_intent,
-              });
-            }
-
-            order.paymentStatus = "Failed";
-            await order.save();
-
-            console.error("Stock update failed; refund initiated:", stockError);
-
-            return res.status(200).json({ received: true });
-          }
-
-          order.paymentStatus = "Paid";
-          order.status = "Processing";
-          order.paidAt = new Date();
-          await order.save();
+        if (existing) {
+          existing.quantity += item.quantity;
+        } else {
+          requirements.set(key, {
+            productId: item.product,
+            variantSku: item.variantSku,
+            quantity: item.quantity,
+          });
         }
       }
+
+      const completedUpdates = [];
+
+      // Deduct product stock
+      try {
+        for (const requirement of requirements.values()) {
+          let updatedProduct;
+
+          if (requirement.variantSku) {
+            updatedProduct = await Product.findOneAndUpdate(
+              {
+                _id: requirement.productId,
+                variants: {
+                  $elemMatch: {
+                    sku: requirement.variantSku,
+                    stock: {
+                      $gte: requirement.quantity,
+                    },
+                  },
+                },
+              },
+              {
+                $inc: {
+                  "variants.$.stock": -requirement.quantity,
+                },
+              },
+              {
+                returnDocument: "after",
+              },
+            );
+          } else {
+            updatedProduct = await Product.findOneAndUpdate(
+              {
+                _id: requirement.productId,
+                stock: {
+                  $gte: requirement.quantity,
+                },
+              },
+              {
+                $inc: {
+                  stock: -requirement.quantity,
+                },
+              },
+              {
+                returnDocument: "after",
+              },
+            );
+          }
+
+          if (!updatedProduct) {
+            throw new Error(
+              `Insufficient stock for product ${requirement.productId}`,
+            );
+          }
+
+          completedUpdates.push(requirement);
+        }
+      } catch (stockError) {
+        // Roll back previous stock updates
+        for (const requirement of completedUpdates.reverse()) {
+          if (requirement.variantSku) {
+            await Product.updateOne(
+              {
+                _id: requirement.productId,
+                "variants.sku": requirement.variantSku,
+              },
+              {
+                $inc: {
+                  "variants.$.stock": requirement.quantity,
+                },
+              },
+            );
+          } else {
+            await Product.updateOne(
+              {
+                _id: requirement.productId,
+              },
+              {
+                $inc: {
+                  stock: requirement.quantity,
+                },
+              },
+            );
+          }
+        }
+
+        // Refund customer
+        if (session.payment_intent) {
+          await stripe.refunds.create({
+            payment_intent: session.payment_intent,
+          });
+        }
+
+        order.paymentStatus = "Failed";
+        await order.save();
+
+        console.error(
+          "Stock update failed; refund initiated:",
+          stockError.message,
+        );
+
+        return res.status(200).json({
+          received: true,
+        });
+      }
+
+      // Mark order as paid
+      order.paymentStatus = "Paid";
+      order.status = "Processing";
+      order.paidAt = new Date();
+
+      await order.save();
+
+      console.log("PAYMENT SUCCESSFUL:", order._id);
     }
 
+    // ========================================
+    // CHECKOUT SESSION EXPIRED
+    // ========================================
     if (event.type === "checkout.session.expired") {
       const session = event.data.object;
 
@@ -399,14 +545,20 @@ export const stripeWebhook = async (req, res) => {
         {
           paymentStatus: "Failed",
         },
+        {
+          returnDocument: "after",
+        },
       );
+
+      console.log("Stripe checkout session expired:", session.id);
     }
 
-    return res.status(200).json({ received: true });
+    return res.status(200).json({
+      received: true,
+    });
   } catch (error) {
     console.error("Stripe Webhook Processing Error:", error);
 
-    // Non-2xx allows Stripe to retry webhook delivery
     return res.status(500).json({
       received: false,
       message: "Webhook processing failed",
