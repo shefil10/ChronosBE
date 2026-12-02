@@ -11,7 +11,6 @@ import orderRouter from "./routers/orderRouter.js";
 import categoryRouter from "./routers/categoryRouter.js";
 import brandRouter from "./routers/brandRoutes.js";
 import paymentRoutes from "./routers/paymentRoutes.js";
-dotenv.config();
 
 const app = express();
 
