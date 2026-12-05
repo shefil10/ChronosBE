@@ -279,7 +279,7 @@ export const createCheckoutSession = async (req, res) => {
       });
     }
 
-    // Validate combined stock
+    // Validate combined stock requirements
     for (const requirement of stockRequirements.values()) {
       const product = productsFromDB.find(
         (p) => p._id.toString() === requirement.productId.toString(),
@@ -319,7 +319,7 @@ export const createCheckoutSession = async (req, res) => {
       process.env.FRONTEND_URL || "http://localhost:5173"
     ).replace(/\/+$/, "");
 
-    // Create Stripe session
+    // Create Stripe checkout session
     const session = await stripe.checkout.sessions.create({
       mode: "payment",
       line_items: lineItems,
@@ -361,7 +361,7 @@ export const createCheckoutSession = async (req, res) => {
     console.error("STRIPE ERROR TYPE:", error.type || error.name);
     console.error("STRIPE ERROR CODE:", error.code);
 
-    // Delete pending order if Stripe session creation failed
+    // Delete pending order if session creation failed
     if (order?._id) {
       await Order.findByIdAndDelete(order._id).catch((deleteError) => {
         console.error("Pending order cleanup failed:", deleteError.message);
@@ -397,8 +397,10 @@ export const verifyCheckoutSession = async (req, res) => {
       });
     }
 
-    // Retrieve session directly from Stripe
-    const session = await stripe.checkout.sessions.retrieve(sessionId);
+    // Retrieve the session directly from Stripe
+    const session = await stripe.checkout.sessions.retrieve(sessionId, {
+      expand: ["payment_intent"],
+    });
 
     const orderId = session.metadata?.orderId;
     const userId = session.metadata?.userId;
@@ -410,11 +412,18 @@ export const verifyCheckoutSession = async (req, res) => {
       });
     }
 
-    // Confirm logged-in customer owns this session
+    // Confirm that the logged-in customer owns this session
     if (String(userId) !== String(req.user._id)) {
       return res.status(403).json({
         success: false,
         message: "You are not authorized to view this receipt",
+      });
+    }
+
+    if (String(session.client_reference_id) !== String(orderId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Payment reference does not match",
       });
     }
 
@@ -441,6 +450,7 @@ export const verifyCheckoutSession = async (req, res) => {
       });
     }
 
+    // Stripe has not confirmed payment yet
     if (session.payment_status !== "paid") {
       return res.status(200).json({
         success: true,
@@ -449,7 +459,8 @@ export const verifyCheckoutSession = async (req, res) => {
       });
     }
 
-    // Webhook remains responsible for stock deduction and final order status
+    // Webhook is responsible for updating the order
+    // and deducting stock.
     if (order.paymentStatus !== "Paid") {
       return res.status(200).json({
         success: true,
@@ -458,18 +469,22 @@ export const verifyCheckoutSession = async (req, res) => {
       });
     }
 
+    const paymentReference =
+      typeof session.payment_intent === "string"
+        ? session.payment_intent
+        : session.payment_intent?.id || "";
+
+    // Return receipt only after webhook confirms payment
     return res.status(200).json({
       success: true,
       paymentStatus: "Paid",
+
       receipt: {
-        orderId: order._id,
+        orderId: order._id.toString(),
         orderDate: order.createdAt,
         paidAt: order.paidAt,
         paymentMethod: order.paymentMethod,
-        paymentReference:
-          typeof session.payment_intent === "string"
-            ? session.payment_intent
-            : session.payment_intent?.id || "",
+        paymentReference,
         currency: "AED",
         totalAmount: order.totalAmount,
         shippingAddress: order.shippingAddress,
@@ -508,20 +523,28 @@ export const stripeWebhook = async (req, res) => {
   }
 
   try {
+    // ========================================
     // PAYMENT COMPLETED
+    // ========================================
+
     if (event.type === "checkout.session.completed") {
       const session = event.data.object;
 
       if (session.payment_status !== "paid") {
-        return res.status(200).json({ received: true });
+        return res.status(200).json({
+          received: true,
+        });
       }
 
       const orderId = session.metadata?.orderId;
+      const userId = session.metadata?.userId;
 
       if (!mongoose.isValidObjectId(orderId)) {
         console.error("Invalid order ID in Stripe metadata");
 
-        return res.status(200).json({ received: true });
+        return res.status(200).json({
+          received: true,
+        });
       }
 
       const order = await Order.findById(orderId);
@@ -529,18 +552,28 @@ export const stripeWebhook = async (req, res) => {
       if (!order) {
         console.error("Order not found:", session.id);
 
-        return res.status(200).json({ received: true });
+        return res.status(200).json({
+          received: true,
+        });
       }
 
-      if (order.stripeSessionId !== session.id) {
-        console.error("Stripe session does not match order");
+      // Verify session and customer ownership
+      if (
+        order.stripeSessionId !== session.id ||
+        String(order.user) !== String(userId)
+      ) {
+        console.error("Stripe session or user does not match order");
 
-        return res.status(200).json({ received: true });
+        return res.status(200).json({
+          received: true,
+        });
       }
 
-      // Prevent duplicate processing
+      // Prevent duplicate processing after successful payment
       if (order.paymentStatus === "Paid") {
-        return res.status(200).json({ received: true });
+        return res.status(200).json({
+          received: true,
+        });
       }
 
       // Verify amount and currency
@@ -556,16 +589,23 @@ export const stripeWebhook = async (req, res) => {
           currency: session.currency,
         });
 
-        if (session.payment_intent) {
+        const paymentIntentId =
+          typeof session.payment_intent === "string"
+            ? session.payment_intent
+            : session.payment_intent?.id;
+
+        if (paymentIntentId) {
           await stripe.refunds.create({
-            payment_intent: session.payment_intent,
+            payment_intent: paymentIntentId,
           });
         }
 
         order.paymentStatus = "Failed";
         await order.save();
 
-        return res.status(200).json({ received: true });
+        return res.status(200).json({
+          received: true,
+        });
       }
 
       // Collect stock requirements
@@ -603,7 +643,9 @@ export const stripeWebhook = async (req, res) => {
                 variants: {
                   $elemMatch: {
                     sku: requirement.variantSku,
-                    stock: { $gte: requirement.quantity },
+                    stock: {
+                      $gte: requirement.quantity,
+                    },
                   },
                 },
               },
@@ -620,7 +662,9 @@ export const stripeWebhook = async (req, res) => {
             updatedProduct = await Product.findOneAndUpdate(
               {
                 _id: requirement.productId,
-                stock: { $gte: requirement.quantity },
+                stock: {
+                  $gte: requirement.quantity,
+                },
               },
               {
                 $inc: {
@@ -658,7 +702,9 @@ export const stripeWebhook = async (req, res) => {
             );
           } else {
             await Product.updateOne(
-              { _id: requirement.productId },
+              {
+                _id: requirement.productId,
+              },
               {
                 $inc: {
                   stock: requirement.quantity,
@@ -669,9 +715,14 @@ export const stripeWebhook = async (req, res) => {
         }
 
         // Refund customer if stock cannot be fulfilled
-        if (session.payment_intent) {
+        const paymentIntentId =
+          typeof session.payment_intent === "string"
+            ? session.payment_intent
+            : session.payment_intent?.id;
+
+        if (paymentIntentId) {
           await stripe.refunds.create({
-            payment_intent: session.payment_intent,
+            payment_intent: paymentIntentId,
           });
         }
 
@@ -683,7 +734,9 @@ export const stripeWebhook = async (req, res) => {
           stockError.message,
         );
 
-        return res.status(200).json({ received: true });
+        return res.status(200).json({
+          received: true,
+        });
       }
 
       // Mark order paid only after stock deduction succeeds
@@ -696,7 +749,10 @@ export const stripeWebhook = async (req, res) => {
       console.log("PAYMENT SUCCESSFUL:", order._id);
     }
 
+    // ========================================
     // CHECKOUT SESSION EXPIRED
+    // ========================================
+
     if (event.type === "checkout.session.expired") {
       const session = event.data.object;
 
@@ -713,7 +769,9 @@ export const stripeWebhook = async (req, res) => {
       console.log("Stripe checkout session expired:", session.id);
     }
 
-    return res.status(200).json({ received: true });
+    return res.status(200).json({
+      received: true,
+    });
   } catch (error) {
     console.error("Stripe Webhook Processing Error:", error);
 

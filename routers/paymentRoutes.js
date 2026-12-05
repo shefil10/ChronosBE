@@ -8,7 +8,7 @@ import {
 
 const router = express.Router();
 
-// Create Stripe Checkout session
+// Create Stripe checkout session
 router.post("/create-checkout-session", protect, createCheckoutSession);
 
 // Verify payment and retrieve receipt
