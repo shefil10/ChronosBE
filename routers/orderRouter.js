@@ -14,7 +14,7 @@ const orderRouter = express.Router();
 // Customer: Create order
 orderRouter.post("/", protect, createOrder);
 
-// Customer: Get my orders
+// Customer: Get own orders
 orderRouter.get("/my-orders", protect, getMyOrders);
 
 // Admin: Get all orders

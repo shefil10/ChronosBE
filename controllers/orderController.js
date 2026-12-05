@@ -1,7 +1,10 @@
 import Order from "../models/orderModel.js";
 import Product from "../models/productModel.js";
 
+// ========================================
 // CREATE ORDER
+// ========================================
+
 export const createOrder = async (req, res) => {
   try {
     const { products, shippingAddress } = req.body;
@@ -17,7 +20,6 @@ export const createOrder = async (req, res) => {
     const orderProducts = [];
     const stockRequirements = {};
 
-    // Validate products and calculate stock requirements
     for (const item of products) {
       if (!item.product) {
         return res.status(400).json({
@@ -45,8 +47,6 @@ export const createOrder = async (req, res) => {
       }
 
       const selectedSize = String(item.size || "").trim();
-
-      // Validate size if the product has available sizes
       const availableSizes = Array.isArray(product.size) ? product.size : [];
 
       if (availableSizes.length > 0) {
@@ -65,7 +65,6 @@ export const createOrder = async (req, res) => {
         }
       }
 
-      // Check total stock for the same product across sizes
       const productId = product._id.toString();
 
       stockRequirements[productId] =
@@ -80,7 +79,6 @@ export const createOrder = async (req, res) => {
       });
     }
 
-    // Verify available stock before creating the order
     for (const [productId, requiredQuantity] of Object.entries(
       stockRequirements,
     )) {
@@ -94,7 +92,6 @@ export const createOrder = async (req, res) => {
       }
     }
 
-    // Create order
     const order = await Order.create({
       user: req.user._id,
       products: orderProducts,
@@ -102,70 +99,78 @@ export const createOrder = async (req, res) => {
       shippingAddress,
     });
 
-    // Reduce product stock
     for (const [productId, quantity] of Object.entries(stockRequirements)) {
       await Product.findByIdAndUpdate(productId, {
         $inc: { stock: -quantity },
       });
     }
 
-    res.status(201).json({
+    return res.status(201).json({
       success: true,
       message: "Order placed successfully",
       order,
     });
   } catch (error) {
-    res.status(500).json({
+    return res.status(500).json({
       success: false,
       message: error.message,
     });
   }
 };
 
-// GET MY ORDERS
+// ========================================
+// GET CUSTOMER ORDERS
+// ========================================
+
 export const getMyOrders = async (req, res) => {
   try {
     const orders = await Order.find({
       user: req.user._id,
     })
-      .populate("products.product")
+      .populate("products.product", "name price images")
       .sort({ createdAt: -1 });
 
-    res.status(200).json({
+    return res.status(200).json({
       success: true,
       count: orders.length,
       orders,
     });
   } catch (error) {
-    res.status(500).json({
+    return res.status(500).json({
       success: false,
       message: error.message,
     });
   }
 };
 
-// GET ALL ORDERS (ADMIN)
+// ========================================
+// GET ALL ORDERS - ADMIN
+// ========================================
+
 export const getAllOrders = async (req, res) => {
   try {
     const orders = await Order.find()
       .populate("user", "name email")
-      .populate("products.product")
+      .populate("products.product", "name price images")
       .sort({ createdAt: -1 });
 
-    res.status(200).json({
+    return res.status(200).json({
       success: true,
       count: orders.length,
       orders,
     });
   } catch (error) {
-    res.status(500).json({
+    return res.status(500).json({
       success: false,
       message: error.message,
     });
   }
 };
 
-// UPDATE ORDER STATUS (ADMIN)
+// ========================================
+// UPDATE ORDER STATUS - ADMIN
+// ========================================
+
 export const updateOrderStatus = async (req, res) => {
   try {
     const { id } = req.params;
@@ -199,13 +204,13 @@ export const updateOrderStatus = async (req, res) => {
       });
     }
 
-    res.status(200).json({
+    return res.status(200).json({
       success: true,
       message: "Order status updated successfully",
       order,
     });
   } catch (error) {
-    res.status(500).json({
+    return res.status(500).json({
       success: false,
       message: error.message,
     });
