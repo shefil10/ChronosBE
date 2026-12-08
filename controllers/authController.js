@@ -2,12 +2,29 @@ import User from "../models/userModel.js";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 
+// Generate JWT token
+const generateToken = (user) => {
+  if (!process.env.JWT_SECRET) {
+    throw new Error("JWT_SECRET is missing in environment variables");
+  }
+
+  return jwt.sign(
+    {
+      id: user._id,
+      role: user.role,
+    },
+    process.env.JWT_SECRET,
+    {
+      expiresIn: "7d",
+    },
+  );
+};
+
 // REGISTER USER
 export const registerUser = async (req, res) => {
   try {
     const { name, email, password } = req.body;
 
-    // Check empty fields
     if (!name || !email || !password) {
       return res.status(400).json({
         success: false,
@@ -15,8 +32,12 @@ export const registerUser = async (req, res) => {
       });
     }
 
+    const normalizedEmail = email.trim().toLowerCase();
+
     // Check existing user
-    const existingUser = await User.findOne({ email });
+    const existingUser = await User.findOne({
+      email: normalizedEmail,
+    });
 
     if (existingUser) {
       return res.status(400).json({
@@ -30,19 +51,15 @@ export const registerUser = async (req, res) => {
 
     // Create user
     const user = await User.create({
-      name,
-      email,
+      name: name.trim(),
+      email: normalizedEmail,
       password: hashedPassword,
     });
 
     // Generate JWT
-    const token = jwt.sign(
-      { id: user._id, role: user.role },
-      process.env.JWT_SECRET,
-      { expiresIn: "1d" },
-    );
+    const token = generateToken(user);
 
-    res.status(201).json({
+    return res.status(201).json({
       success: true,
       message: "Registration successful",
       token,
@@ -54,7 +71,9 @@ export const registerUser = async (req, res) => {
       },
     });
   } catch (error) {
-    res.status(500).json({
+    console.error("REGISTER ERROR:", error.message);
+
+    return res.status(500).json({
       success: false,
       message: error.message,
     });
@@ -66,7 +85,6 @@ export const loginUser = async (req, res) => {
   try {
     const { email, password } = req.body;
 
-    // Check empty fields
     if (!email || !password) {
       return res.status(400).json({
         success: false,
@@ -74,12 +92,11 @@ export const loginUser = async (req, res) => {
       });
     }
 
-    // Find user in MongoDB
+    // Find user
     const user = await User.findOne({
       email: email.trim().toLowerCase(),
     });
 
-    // Check user exists
     if (!user) {
       return res.status(401).json({
         success: false,
@@ -97,20 +114,10 @@ export const loginUser = async (req, res) => {
       });
     }
 
-    // Generate JWT token
-    const token = jwt.sign(
-      {
-        id: user._id,
-        role: user.role,
-      },
-      process.env.JWT_SECRET,
-      {
-        expiresIn: "1d",
-      },
-    );
+    // Generate JWT
+    const token = generateToken(user);
 
-    // Send response
-    res.status(200).json({
+    return res.status(200).json({
       success: true,
       message: "Login successful",
       token,
@@ -122,7 +129,9 @@ export const loginUser = async (req, res) => {
       },
     });
   } catch (error) {
-    res.status(500).json({
+    console.error("LOGIN ERROR:", error.message);
+
+    return res.status(500).json({
       success: false,
       message: error.message,
     });
