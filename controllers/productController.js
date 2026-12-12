@@ -9,13 +9,14 @@ const parsePrice = (value) => {
     throw new Error("Product price is required");
   }
 
-  const price = Number(String(value).trim());
+  const raw = String(value).trim();
+  const price = Number(raw);
 
   if (!Number.isFinite(price) || price <= 0) {
     throw new Error("Please enter a valid product price");
   }
 
-  if (!/^\d+(\.\d{1,2})?$/.test(String(value).trim())) {
+  if (!/^\d+(\.\d{1,2})?$/.test(raw)) {
     throw new Error("Price can have a maximum of 2 decimal places");
   }
 
@@ -50,35 +51,12 @@ const parseSizes = (size) => {
 };
 
 // ==============================
-// NORMALIZE COLOR
-// ==============================
-const normalizeColor = (value) =>
-  String(value || "")
-    .trim()
-    .toLowerCase();
-
-// ==============================
 // NORMALIZE PUBLIC ID
 // ==============================
 const normalizePublicId = (value) => String(value || "").trim();
 
 // ==============================
-// GET COLOR FROM VARIANT
-// ==============================
-const getVariantColor = (variant) => {
-  const colorOption = (variant.options || []).find((option) =>
-    ["color", "colour", "colors", "colours"].includes(
-      String(option.name || "")
-        .trim()
-        .toLowerCase(),
-    ),
-  );
-
-  return normalizeColor(colorOption?.value);
-};
-
-// ==============================
-// GET UNIQUE IMAGES
+// UNIQUE IMAGES
 // ==============================
 const uniqueImages = (images = []) => {
   const seen = new Set();
@@ -96,6 +74,42 @@ const uniqueImages = (images = []) => {
 };
 
 // ==============================
+// UNIQUE UPLOAD FILES
+// Avoid uploading the same file twice
+// ==============================
+const uniqueFiles = (files = []) => {
+  const result = [];
+
+  for (const file of files) {
+    if (!file?.buffer) continue;
+
+    const duplicate = result.some(
+      (existing) =>
+        existing.mimetype === file.mimetype &&
+        existing.buffer.length === file.buffer.length &&
+        existing.buffer.equals(file.buffer),
+    );
+
+    if (!duplicate) {
+      result.push(file);
+    }
+  }
+
+  return result;
+};
+
+// ==============================
+// GET VARIANT COLOR
+// ==============================
+const getVariantColor = (variant) => {
+  const colorOption = (variant.options || []).find(
+    (option) => option.name.toLowerCase() === "color",
+  );
+
+  return colorOption?.value.trim().toLowerCase() || "";
+};
+
+// ==============================
 // PARSE VARIANTS
 // ==============================
 const parseVariants = (variants) => {
@@ -107,10 +121,20 @@ const parseVariants = (variants) => {
     throw new Error("Variants must be an array");
   }
 
+  const seenSkus = new Set();
+
   return parsed.map((variant) => {
-    if (!variant.sku?.trim()) {
+    const sku = String(variant.sku || "").trim();
+
+    if (!sku) {
       throw new Error("Every variant must have a SKU");
     }
+
+    if (seenSkus.has(sku)) {
+      throw new Error(`Duplicate variant SKU: ${sku}`);
+    }
+
+    seenSkus.add(sku);
 
     const stock = Number(variant.stock);
 
@@ -130,7 +154,7 @@ const parseVariants = (variants) => {
     }
 
     return {
-      sku: variant.sku.trim(),
+      sku,
       stock,
       options,
     };
@@ -203,6 +227,24 @@ const getFile = (req, fieldName) => getFiles(req, fieldName)[0];
 
 const getVariantFiles = (req, index) => getFiles(req, `variantImages_${index}`);
 
+// Get files belonging to every size of one color.
+// Exact duplicate files are uploaded only once.
+const getVariantGroupFiles = (req, variants, colorKey, index) => {
+  let files = [];
+
+  if (colorKey) {
+    variants.forEach((variant, variantIndex) => {
+      if (getVariantColor(variant) === colorKey) {
+        files.push(...getVariantFiles(req, variantIndex));
+      }
+    });
+  } else {
+    files = getVariantFiles(req, index);
+  }
+
+  return uniqueFiles(files);
+};
+
 // ==============================
 // CLOUDINARY UPLOAD
 // ==============================
@@ -226,7 +268,7 @@ const uploadProductImage = async (file) => {
 const uploadMultipleImages = async (files, uploadedPublicIds) => {
   const uploadedImages = [];
 
-  for (const file of files) {
+  for (const file of uniqueFiles(files)) {
     const uploaded = await uploadProductImage(file);
 
     uploadedPublicIds.push(uploaded.public_id);
@@ -252,7 +294,7 @@ const deleteCloudinaryImages = async (publicIds) => {
     try {
       await cloudinary.uploader.destroy(publicId);
     } catch (error) {
-      console.error("Cloudinary cleanup error:", error);
+      console.error("Cloudinary cleanup error:", error.message);
     }
   }
 };
@@ -315,17 +357,11 @@ const parseRemovedVariantImages = (value) => {
 const filterRemovedImages = (images = [], removedImageIds = new Set()) => {
   return uniqueImages(
     images.filter((image) => {
-      // Preserve images without a publicId.
       if (!image?.url) return false;
 
       const publicId = normalizePublicId(image.publicId);
 
-      // Remove only images whose publicId was selected.
-      if (publicId && removedImageIds.has(publicId)) {
-        return false;
-      }
-
-      return true;
+      return !(publicId && removedImageIds.has(publicId));
     }),
   );
 };
@@ -362,10 +398,7 @@ export const createProduct = async (req, res) => {
       !brand?.trim() ||
       !category
     ) {
-      return res.status(400).json({
-        success: false,
-        message: "Please fill all required fields",
-      });
+      throw new Error("Please fill all required fields");
     }
 
     const parsedPrice = parsePrice(price);
@@ -396,9 +429,9 @@ export const createProduct = async (req, res) => {
     const parsedVariants = parseVariants(variants);
 
     const finalGender = parseGender(gender);
-    const finalIsFeatured = parseBoolean(isFeatured, false);
+    const finalIsFeatured = parseBoolean(isFeatured);
     const finalIsPublished = parseBoolean(isPublished, true);
-    const finalIsBestSeller = parseBoolean(isBestSeller, false);
+    const finalIsBestSeller = parseBoolean(isBestSeller);
     const finalSalesCount = parseSalesCount(salesCount, 0);
 
     const uploadedImages = await uploadMultipleImages(
@@ -408,36 +441,36 @@ export const createProduct = async (req, res) => {
 
     const mainImage = uploadedImages[0];
 
-    // Upload variant images once per colour.
+    // ==============================
+    // SHARE GALLERY BY COLOR
+    // ==============================
     const colorImageCache = new Map();
     const finalVariants = [];
 
     for (let i = 0; i < parsedVariants.length; i++) {
       const variant = parsedVariants[i];
-      const color = getVariantColor(variant);
+      const colorKey = getVariantColor(variant);
 
       let variantImages = [];
 
-      if (color) {
-        if (colorImageCache.has(color)) {
-          variantImages = colorImageCache.get(color);
-        } else {
-          const variantFiles = getVariantFiles(req, i);
-
-          variantImages = await uploadMultipleImages(
-            variantFiles,
-            uploadedPublicIds,
-          );
-
-          colorImageCache.set(color, variantImages);
-        }
+      if (colorKey && colorImageCache.has(colorKey)) {
+        variantImages = colorImageCache.get(colorKey);
       } else {
-        const variantFiles = getVariantFiles(req, i);
+        const variantFiles = getVariantGroupFiles(
+          req,
+          parsedVariants,
+          colorKey,
+          i,
+        );
 
         variantImages = await uploadMultipleImages(
           variantFiles,
           uploadedPublicIds,
         );
+
+        if (colorKey) {
+          colorImageCache.set(colorKey, variantImages);
+        }
       }
 
       finalVariants.push({
@@ -446,6 +479,9 @@ export const createProduct = async (req, res) => {
       });
     }
 
+    // ==============================
+    // SAVE PRODUCT
+    // ==============================
     const product = await Product.create({
       name: finalName.trim(),
       description: description.trim(),
@@ -575,11 +611,9 @@ export const updateProduct = async (req, res) => {
 
     const removedImageIds = parseRemovedVariantImages(removedVariantImages);
 
-    console.log("Variant image IDs requested for removal:", [
-      ...removedImageIds,
-    ]);
-
+    // ==============================
     // PRODUCT INFORMATION
+    // ==============================
     if (productName !== undefined || name !== undefined) {
       const updatedName = productName ?? name;
 
@@ -638,7 +672,7 @@ export const updateProduct = async (req, res) => {
       product.salesCount = parseSalesCount(salesCount);
     }
 
-    // Keep old IDs for cleanup after successful save.
+    // Save existing Cloudinary IDs before changing galleries.
     const oldPublicIds = getProductPublicIds(product);
 
     // ==============================
@@ -666,104 +700,71 @@ export const updateProduct = async (req, res) => {
     }
 
     // ==============================
-    // VARIANTS
+    // VARIANT IMAGES - SHARED BY COLOR
     // ==============================
     if (variants !== undefined) {
       const parsedVariants = parseVariants(variants);
       const oldVariants = product.variants || [];
 
-      const colorImageCache = new Map();
+      // Collect old galleries by color.
+      const oldColorGalleries = new Map();
+      const oldSkuGalleries = new Map();
 
-      // Build existing colour galleries, excluding selected images.
       oldVariants.forEach((oldVariant) => {
-        const color = getVariantColor(oldVariant);
+        const colorKey = getVariantColor(oldVariant);
+        const oldImages = oldVariant.images || [];
 
-        if (!color) return;
+        if (colorKey) {
+          const existing = oldColorGalleries.get(colorKey) || [];
 
-        const existingImages = filterRemovedImages(
-          (oldVariant.images || []).map((image) => ({
-            url: image.url,
-            publicId: image.publicId,
-          })),
-          removedImageIds,
-        );
-
-        if (!colorImageCache.has(color)) {
-          colorImageCache.set(color, existingImages);
-        } else {
-          colorImageCache.set(
-            color,
-            uniqueImages([...colorImageCache.get(color), ...existingImages]),
+          oldColorGalleries.set(
+            colorKey,
+            uniqueImages([...existing, ...oldImages]),
           );
+        } else {
+          oldSkuGalleries.set(String(oldVariant.sku || "").trim(), oldImages);
         }
       });
 
-      // Find newly uploaded files for each colour.
-      const newColorFiles = new Map();
-
-      parsedVariants.forEach((variant, index) => {
-        const color = getVariantColor(variant);
-
-        if (!color || newColorFiles.has(color)) {
-          return;
-        }
-
-        const files = getVariantFiles(req, index);
-
-        if (files.length > 0) {
-          newColorFiles.set(color, files);
-        }
-      });
-
-      // Build updated variants.
+      const colorImageCache = new Map();
       const finalVariants = [];
 
       for (let i = 0; i < parsedVariants.length; i++) {
         const variant = parsedVariants[i];
-        const color = getVariantColor(variant);
+        const colorKey = getVariantColor(variant);
 
         let variantImages = [];
 
-        if (color) {
-          if (newColorFiles.has(color)) {
-            const cacheKey = `uploaded:${color}`;
-
-            if (colorImageCache.has(cacheKey)) {
-              variantImages = colorImageCache.get(cacheKey);
-            } else {
-              const uploaded = await uploadMultipleImages(
-                newColorFiles.get(color),
-                uploadedPublicIds,
-              );
-
-              colorImageCache.set(cacheKey, uploaded);
-              variantImages = uploaded;
-            }
-          } else {
-            // Use the existing gallery after filtering removed IDs.
-            variantImages = colorImageCache.get(color) || [];
-          }
+        if (colorKey && colorImageCache.has(colorKey)) {
+          // Reuse the gallery already prepared for this color.
+          variantImages = colorImageCache.get(colorKey);
         } else {
-          // No-colour variants retain their own gallery.
-          const existingVariant = oldVariants.find(
-            (old) => old.sku === variant.sku,
-          );
+          // Preserve the existing gallery for this color.
+          const oldImages = colorKey
+            ? oldColorGalleries.get(colorKey) || []
+            : oldSkuGalleries.get(variant.sku) || [];
 
-          variantImages = filterRemovedImages(
-            (existingVariant?.images || []).map((image) => ({
-              url: image.url,
-              publicId: image.publicId,
-            })),
-            removedImageIds,
-          );
+          variantImages = filterRemovedImages(oldImages, removedImageIds);
 
-          const variantFiles = getVariantFiles(req, i);
+          // Gather new uploads for this color.
+          const variantFiles = getVariantGroupFiles(
+            req,
+            parsedVariants,
+            colorKey,
+            i,
+          );
 
           if (variantFiles.length > 0) {
-            variantImages = await uploadMultipleImages(
+            const uploadedImages = await uploadMultipleImages(
               variantFiles,
               uploadedPublicIds,
             );
+
+            variantImages = uniqueImages([...variantImages, ...uploadedImages]);
+          }
+
+          if (colorKey) {
+            colorImageCache.set(colorKey, variantImages);
           }
         }
 
@@ -774,16 +775,14 @@ export const updateProduct = async (req, res) => {
       }
 
       product.variants = finalVariants;
-
-      // Tell Mongoose the variants array has changed.
       product.markModified("variants");
 
       console.log(
-        "Variant images remaining after removal:",
+        "Updated shared color galleries:",
         finalVariants.map((variant) => ({
           sku: variant.sku,
           color: getVariantColor(variant),
-          images: variant.images,
+          imageCount: variant.images.length,
         })),
       );
     }
@@ -813,7 +812,6 @@ export const updateProduct = async (req, res) => {
   } catch (error) {
     console.error("Product update error:", error);
 
-    // If saving failed, delete only newly uploaded images.
     if (!productSaved) {
       await deleteCloudinaryImages(uploadedPublicIds);
     }
